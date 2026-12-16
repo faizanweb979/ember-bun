@@ -150,10 +150,10 @@ button{font-family:inherit;background:none;border:0;cursor:pointer;color:inherit
         <div class="eb">Section 2 — The Build</div>
         <div class="h">Flavour in every layer.</div>
       </div>
-      <div class="lab" style="--sx:874;--sy:239"><span class="lab-line"></span><span class="lab-word">BRIOCHE</span></div>
-      <div class="lab" style="--sx:866;--sy:335"><span class="lab-line"></span><span class="lab-word">HOUSE SAUCE</span></div>
-      <div class="lab" style="--sx:898;--sy:531"><span class="lab-line"></span><span class="lab-word">DOUBLE SMASH</span></div>
-      <div class="lab" style="--sx:866;--sy:623"><span class="lab-line"></span><span class="lab-word">PICKLES</span></div>
+      <div class="lab" style="--sx:874;--sy:235"><span class="lab-line"></span><span class="lab-word">BRIOCHE</span></div>
+      <div class="lab" style="--sx:866;--sy:344"><span class="lab-line"></span><span class="lab-word">HOUSE SAUCE</span></div>
+      <div class="lab" style="--sx:898;--sy:520"><span class="lab-line"></span><span class="lab-word">DOUBLE SMASH</span></div>
+      <div class="lab" style="--sx:866;--sy:626"><span class="lab-line"></span><span class="lab-word">PICKLES</span></div>
       <button class="arrow" id="prev" aria-label="Previous"><svg viewBox="0 0 26 44"><path d="M24 2L3 22l21 20"/></svg></button>
       <button class="arrow" id="next" aria-label="Next"><svg viewBox="0 0 26 44"><path d="M2 2l21 20L2 42"/></svg></button>
     </div>
@@ -207,6 +207,7 @@ const WORKER_SRC=[
 "    const res=await fetch(d.url,{mode:'cors'});",
 "    if(!res.ok) throw new Error('fetch HTTP '+res.status);",
 "    const buf=await res.arrayBuffer();",
+"    buf.fileStart=0; /* mp4box appendBuffer() THROWS 'Buffer must have a fileStart property' without this — this was the stuck-film bug: every clip failed before a single sample was read, so no frames ever decoded and the film sat on the start still forever */",
 "    const file=MP4Box.createFile();",
 "    file.onError=function(err){ postMessage({key:curKey,error:String(err)}); };",
 "    file.onReady=function(info){",
@@ -215,10 +216,14 @@ const WORKER_SRC=[
 "        if(!track) throw new Error('no video track');",
 "        expected=track.nb_samples||106;",
 "        const entry=file.moov.traks[0].mdia.minf.stbl.stsd.entries[0];",
-"        const ds=new MP4Box.DataStream();",
-"        ds.endianness=MP4Box.DataStream.BIG_ENDIAN;",
-"        entry.avcC.write(ds);",
-"        const desc=ds.buffer.slice(8);",
+"        const avcC=entry.avcC;",
+"        /* Build the VideoDecoder 'description' (avcC payload) by hand from the parsed fields. mp4box 0.5.2's browser build does NOT expose MP4Box.DataStream (it exists only on the Node exports object), so 'new MP4Box.DataStream()' throws 'not a constructor' inside a real browser worker — the SECOND latent stuck-film bug, hidden behind the fileStart throw. Layout: [ver,profile,compat,level, 0xFC|lenSize, 0xE0|nSPS, spsLenBE, sps..., nPPS, ppsLenBE, pps..., ext...] */",
+"        const descBytes=[avcC.configurationVersion,avcC.AVCProfileIndication,avcC.profile_compatibility,avcC.AVCLevelIndication,0xFC|(avcC.lengthSizeMinusOne&3),0xE0|(avcC.nb_SPS_nalus&7)];",
+"        for(const s of avcC.SPS){ descBytes.push(s.nalu.length>>8,s.nalu.length&255); for(const b of s.nalu) descBytes.push(b); }",
+"        descBytes.push(avcC.nb_PPS_nalus&255);",
+"        for(const p of avcC.PPS){ descBytes.push(p.nalu.length>>8,p.nalu.length&255); for(const b of p.nalu) descBytes.push(b); }",
+"        if(avcC.ext) for(const b of avcC.ext) descBytes.push(b);",
+"        const desc=new Uint8Array(descBytes);",
 "        const cfg={codec:track.codec,codedWidth:track.video.width,codedHeight:track.video.height,description:desc};",
 "        const finish=function(){ if(doneSent) return; doneSent=true; postMessage({key:curKey,done:true}); };",
 "        const startDecoder=function(){",
@@ -273,9 +278,16 @@ function startWorker(){
   try{
     worker=new Worker(URL.createObjectURL(new Blob([WORKER_SRC],{type:'text/javascript'})));
     worker.onmessage=onWorkerMsg;
-    worker.onerror=()=>{ markAllFailed(); workerBusy=false; };
+    worker.onerror=()=>{ markAllFailed(); workerBusy=false; for(const k of ['A','B','C']) startVideoFallback(k); };
     pumpWorker();
-  }catch(e){ markAllFailed(); }
+  }catch(e){ markAllFailed(); for(const k of ['A','B','C']) startVideoFallback(k); }
+  /* safety net: if a clip has produced zero frames 12s after the worker started
+     (worker stuck silently — no error posted), fall back to <video> decoding for it */
+  setTimeout(()=>{
+    for(const k of ['A','B','C']){
+      if(!clips[k].done && clips[k].count===0) startVideoFallback(k);
+    }
+  },12000);
 }
 function pumpWorker(){
   if(!worker||workerBusy) return;
@@ -286,9 +298,54 @@ function pumpWorker(){
 }
 function onWorkerMsg(e){
   const d=e.data, c=clips[d.key]; if(!c) return;
-  if(d.error){ c.failed=true; workerBusy=false; pumpWorker(); return; }
+  if(d.error){ c.failed=true; c.lastError=d.error; workerBusy=false; startVideoFallback(d.key); pumpWorker(); return; }
   if(d.blob!=null){ if(d.i>=0&&d.i<FRAMES&&!c.blobs[d.i]){ c.blobs[d.i]=d.blob; c.count++; } return; }
   if(d.done){ c.done=true; workerBusy=false; if(d.key==='A') startIntro(); pumpWorker(); }
+}
+/* ---- <video> fallback decoder: if the worker path fails for a clip
+   (mp4box error, unsupported codec, or a silent stall), decode that clip
+   with a hidden <video> element instead — sequential seek + draw to canvas
+   + JPEG blob — feeding the SAME blobs[]/bitmap-cache pipeline, so the film
+   still moves. Without this, a worker failure left the film on the start
+   still for the whole scroll. ---- */
+const fallbackState={};
+function startVideoFallback(key){
+  if(fallbackState[key]) return;
+  fallbackState[key]={running:true};
+  const c=clips[key];
+  const v=document.createElement('video');
+  v.muted=true; v.playsInline=true; v.preload='auto'; v.crossOrigin='anonymous';
+  v.style.cssText='position:fixed;left:-2000px;top:0;width:1600px;height:900px;opacity:0;pointer-events:none;';
+  document.body.appendChild(v);
+  const oc=document.createElement('canvas'); oc.width=1600; oc.height=900;
+  const octx=oc.getContext('2d');
+  let stopped=false;
+  v.addEventListener('error',()=>{ stopped=true; });
+  v.src=CLIPS[key];
+  try{ v.load(); }catch(e){ /* fall through to the metadata handler */ }
+  v.addEventListener('loadedmetadata',async ()=>{
+    try{
+      for(let i=0;i<FRAMES;i++){
+        if(stopped) break;
+        if(c.blobs[i]) continue;
+        await new Promise(res=>{
+          let done=false;
+          const finish=()=>{ if(!done){ done=true; res(); } };
+          const to=setTimeout(finish,600);
+          v.addEventListener('seeked',()=>{ clearTimeout(to); finish(); },{once:true});
+          try{ v.currentTime=i/FPS; }catch(e){ clearTimeout(to); finish(); }
+        });
+        try{
+          octx.drawImage(v,0,0,1600,900);
+          const blob=await new Promise(r=>{ try{ oc.toBlob(r,'image/jpeg',0.9); }catch(e){ r(null); } });
+          if(blob&&!c.blobs[i]){ c.blobs[i]=blob; c.count++; }
+          if(key==='A'&&i===0&&!introStarted) startIntro();
+        }catch(e){ /* keep capturing the rest */ }
+      }
+      c.done=c.count>0; c.failed=c.count===0;
+      if(key==='A'&&!introStarted) startIntro();
+    }catch(e){ c.failed=true; }
+  },{once:true});
 }
 /* ---- 60-entry LRU bitmap cache, prefetch 3 behind / 8 ahead ---- */
 const LRU_MAX=60;
@@ -360,7 +417,7 @@ function layoutPhone(){
     t.style.top=(phonePlate.y+fy*phonePlate.h)+'px';
   });
 }
-const LAB_PT=[[.612,.232],[.595,.357],[.617,.598],[.598,.710]];
+const LAB_PT=[[.612,.245],[.595,.377],[.617,.588],[.598,.716]]; /* phone label centres as fractions of the film frame — measured from real clip-B pixels, same layers as the desktop --sy values */
 function layoutPhoneLabels(R){
   if(!phone) return;
   $$('.lab').forEach((el,i)=>{
@@ -563,14 +620,35 @@ function updateUI(s){
   plate.style.opacity=smoothstep(seg(s,.765,.845));
 }
 /* ================= scroll targets ================= */
+let scrollTarget=null, scrollTargetAt=0, userInterrupted=false;
+window.addEventListener('wheel',()=>{ userInterrupted=true; },{passive:true});
+window.addEventListener('touchmove',()=>{ userInterrupted=true; },{passive:true});
 function scrollToS(target){
   const total=story.offsetHeight-H;
   const y=story.offsetTop+target*total;
-  if(window.__lenis) window.__lenis.scrollTo(y,{duration:1.2});
-  else window.scrollTo({top:y,behavior:'smooth'});
+  scrollTarget=target; scrollTargetAt=performance.now(); userInterrupted=false;
+  try{
+    if(window.__lenis) window.__lenis.scrollTo(y,{duration:1.2});
+    else window.scrollTo({top:y,behavior:'smooth'});
+  }catch(e){ window.scrollTo({top:y,behavior:'smooth'}); }
+  /* watchdog: if Lenis (or the fallback) did not land on the target within
+     1.5s and the user has not taken over the scroll meanwhile, force it —
+     a chevron click must provably move the scroll position. */
+  setTimeout(()=>{
+    if(scrollTarget===target && !userInterrupted && Math.abs(getS()-target)>0.02){
+      window.scrollTo({top:story.offsetTop+target*(story.offsetHeight-H),behavior:'auto'});
+    }
+    if(scrollTarget===target) scrollTarget=null;
+  },1500);
 }
 prevBtn.addEventListener('click',()=>scrollToS(.30));
 nextBtn.addEventListener('click',()=>scrollToS(.40));
+/* keyboard: a slider's arrows are expected to work (ArrowRight did nothing before) */
+window.addEventListener('keydown',e=>{
+  if(e.target&&(e.target.matches('input,textarea,select'))) return;
+  if(e.key==='ArrowRight'){ e.preventDefault(); scrollToS(.40); }
+  else if(e.key==='ArrowLeft'){ e.preventDefault(); scrollToS(.30); }
+});
 $$('a[href="/"]').forEach(a=>a.addEventListener('click',e=>e.preventDefault()));
 /* ================= reveal on load ================= */
 function reveal(){
@@ -615,9 +693,9 @@ window.EB={
   filmAt:(s)=>filmAt(s,performance.now()),
   frameRect, plateRect, getS:()=>sCur,
   state:()=>({introStarted,introDone,
-    A:{count:clips.A.count,done:clips.A.done,failed:clips.A.failed},
-    B:{count:clips.B.count,done:clips.B.done,failed:clips.B.failed},
-    C:{count:clips.C.count,done:clips.C.done,failed:clips.C.failed},
+    A:{count:clips.A.count,done:clips.A.done,failed:clips.A.failed,lastError:clips.A.lastError||null,fallback:!!fallbackState.A},
+    B:{count:clips.B.count,done:clips.B.done,failed:clips.B.failed,lastError:clips.B.lastError||null,fallback:!!fallbackState.B},
+    C:{count:clips.C.count,done:clips.C.done,failed:clips.C.failed,lastError:clips.C.lastError||null,fallback:!!fallbackState.C},
     stillLoaded:stillImg.complete&&stillImg.naturalWidth>0,
     plateLoaded:plate.complete&&plate.naturalWidth>0,
     lenis:!!lenis, phone, u, W, H})
