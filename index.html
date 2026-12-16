@@ -24,10 +24,10 @@ button{font-family:inherit;background:none;border:0;cursor:pointer;color:inherit
 #nav .menu i{display:block;height:calc(2*var(--u));background:var(--ink);border-radius:calc(1*var(--u))}
 #nav .small{margin-left:calc(30*var(--u));font-size:calc(25*var(--u));letter-spacing:.01em;line-height:1;white-space:nowrap}
 #nav .logo{position:absolute;left:50%;top:calc(37*var(--u));transform:translate(-50%,-50%);font-size:calc(42.5*var(--u));letter-spacing:.02em;line-height:1;white-space:nowrap;-webkit-text-stroke:.2px currentColor}
-#nav .logo .fl{position:relative}
-#nav .logo .fl svg{position:absolute;top:-.36em;width:.32em;height:.42em;fill:var(--mus)}
-#nav .logo .fl-e svg{left:.12em}
-#nav .logo .fl-a svg{left:.05em}
+#nav .fl{position:relative}
+#nav .fl svg{position:absolute;top:-.36em;width:.32em;height:.42em;fill:var(--mus)}
+#nav .fl-e svg{left:.12em}
+#nav .fl-a svg{left:.05em}
 #nav .links{margin-left:auto;display:flex;gap:calc(35*var(--u))}
 #nav .links a{font-family:'Jost',sans-serif;font-weight:600;font-size:calc(13.5*var(--u));letter-spacing:.14em}
 #nav .pill{margin-left:calc(28*var(--u));height:calc(40*var(--u));padding:0 calc(20*var(--u));border:1.5px solid var(--mus);border-radius:999px;color:var(--mus);font-family:'Jost',sans-serif;font-weight:600;font-size:calc(13*var(--u));letter-spacing:.14em;display:inline-flex;align-items:center;white-space:nowrap}
@@ -119,7 +119,7 @@ button{font-family:inherit;background:none;border:0;cursor:pointer;color:inherit
 <body>
 <nav id="nav">
   <button class="menu" aria-label="Menu"><i></i><i></i><i></i></button>
-  <a class="small" href="/">EMBER &amp; BUN</a>
+  <a class="small" href="/">EMBER <span class="fl fl-a">&amp;<svg viewBox="0 0 12 16" aria-hidden="true"><path d="M6 0c1 3 5 5 5 9.5A5 5 0 0 1 1 9.5C1 7 3 6 3 3.5 4.5 5 4.8 6 5 7 6 5 6.5 3 6 0z"/></svg></span> BUN</a>
   <a class="logo" href="/">EMB<span class="fl fl-e">E<svg viewBox="0 0 12 16" aria-hidden="true"><path d="M6 0c1 3 5 5 5 9.5A5 5 0 0 1 1 9.5C1 7 3 6 3 3.5 4.5 5 4.8 6 5 7 6 5 6.5 3 6 0z"/></svg></span>R <span class="fl fl-a">&amp;<svg viewBox="0 0 12 16" aria-hidden="true"><path d="M6 0c1 3 5 5 5 9.5A5 5 0 0 1 1 9.5C1 7 3 6 3 3.5 4.5 5 4.8 6 5 7 6 5 6.5 3 6 0z"/></svg></span> BUN</a>
   <div class="links">
     <a href="/">BURGERS</a><a href="/">SIDES</a><a href="/">DRINKS</a>
